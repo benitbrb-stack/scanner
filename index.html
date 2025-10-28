@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="theme-color" content="#000000"/>
+  <title>Coupon Scanner</title>
+
+  <!-- Icona app -->
+  <link rel="manifest" href="data:application/manifest+json,{
+    "name":"Coupon Scanner",
+    "short_name":"Coupon",
+    "start_url":".",
+    "display":"standalone",
+    "background_color":"#000000",
+    "theme_color":"#FF6D00",
+    "icons":[{"src":"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%23FF6D00' rx='20'/%3E%3Cpath d='M30 35h10v10H30zM60 35h10v10H60zM30 55h10v10H30zM60 55h10v10H60zM45 35v30M35 45h30' stroke='%23fff' stroke-width='6' fill='none'/%3E%3C/svg%3E",
+      "sizes":"192x192",
+      "type":"image/svg+xml"
+    }]
+  }">
+
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', sans-serif; background: #000; color: #fff; min-height: 100vh; padding: 16px; }
+    .container { max-width: 500px; margin: 20px auto; background: #111; border-radius: 16px; padding: 24px; box-shadow: 0 8px 32px rgba(255,109,0,0.2); border: 1px solid #333; }
+    h1 { text-align: center; font-size: 28px; margin-bottom: 20px; color: #FF6D00; display: flex; align-items: center; justify-content: center; gap: 10px; }
+    h1 i { font-size: 32px; }
+    input { width: 100%; padding: 14px; margin: 10px 0; font-size: 16px; border: 1px solid #444; border-radius: 10px; background: #222; color: #fff; }
+    input::placeholder { color: #aaa; }
+    button { width: 100%; padding: 14px; margin: 10px 0; font-size: 16px; font-weight: bold; border: none; border-radius: 10px; cursor: pointer; transition: 0.3s; display: flex; align-items: center; justify-content: center; gap: 8px; }
+    #addBtn { background: #555; color: white; } #addBtn:hover { background: #666; }
+    #scanBtn { background: #FF6D00; color: white; } #scanBtn:hover { background: #e65100; }
+    #sendBtn { background: #25D366; color: white; } #sendBtn:hover { background: #1da851; }
+    #backupBtn { background: #4285F4; color: white; } #backupBtn:hover { background: #3367D6; }
+    #clearBtn { background: #dc3545; color: white; } #clearBtn:hover { background: #c82333; }
+    ul { list-style: none; padding: 0; max-height: 320px; overflow-y: auto; border: 1px solid #333; border-radius: 10px; margin: 16px 0; background: #1a1a1a; }
+    li { padding: 12px 16px; border-bottom: 1px solid #333; display: flex; justify-content: space-between; align-items: center; font-family: monospace; font-size: 18px; }
+    li:last-child { border-bottom: none; }
+    .remove-btn { background: #dc3545; color: white; border: none; width: 32px; height: 32px; border-radius: 50%; font-size: 14px; cursor: pointer; }
+    .empty { text-align: center; color: #777; padding: 30px; font-style: italic; }
+    #qr-reader { width: 100%; max-height: 220px; border-radius: 12px; margin: 12px 0; display: none; border: 2px solid #FF6D00; }
+    .scan-first { order: -1; }
+    .debug { font-size: 12px; color: #FF6D00; text-align: center; margin: 5px 0; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <button id="scanBtn" class="scan-first"><i class="fas fa-qrcode"></i> Scansiona QR</button>
+  <h1><i class="fas fa-barcode"></i> Coupon Scanner</h1>
+  <input type="text" id="manualInput" maxlength="6" placeholder="Inserisci 6 cifre" />
+  <button id="addBtn"><i class="fas fa-plus"></i> Aggiungi Manuale</button>
+  <ul id="couponList"><li class="empty">Nessun coupon scansionato</li></ul>
+  <button id="sendBtn"><i class="fab fa-whatsapp"></i> Invia via WhatsApp</button>
+  <button id="backupBtn"><i class="fab fa-google-drive"></i> Backup su Drive</button>
+  <button id="clearBtn"><i class="fas fa-trash"></i> Pulisci Lista</button>
+  <div id="debug" class="debug" style="display:none;"></div>
+  <div id="qr-reader"></div>
+</div>
+
+<!-- Libreria alternativa: html5-qrcode -->
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+  const CLIENT_ID = 'TUO_CLIENT_ID_AQUI';  // Sostituisci per backup Drive
+  const API_KEY = 'AIzaSy...';  // Opzionale
+  const DISCOVERY_DOC = 'https://www.googleapis.com/discovery/v1/apis/drive/v3/rest';
+  const SCOPES = 'https://www.googleapis.com/auth/drive.file';
+
+  const manualInput = document.getElementById('manualInput');
+  const addBtn = document.getElementById('addBtn');
+  const scanBtn = document.getElementById('scanBtn');
+  const sendBtn = document.getElementById('sendBtn');
+  const backupBtn = document.getElementById('backupBtn');
+  const clearBtn = document.getElementById('clearBtn');
+  const couponList = document.getElementById('couponList');
+  const debug = document.getElementById('debug');
+  const qrReader = document.getElementById('qr-reader');
+
+  let coupons = JSON.parse(localStorage.getItem('coupons')) || [];
+  let scanner;
+  let gapiLoaded = false;
+  let tokenClient;
+
+  // Carica Google API per backup
+  if (window.gapi) {
+    gapi.load('client', async () => {
+      await gapi.client.init({
+        apiKey: API_KEY,
+        discoveryDocs: [DISCOVERY_DOC],
+      });
+      gapiLoaded = true;
+      tokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: CLIENT_ID,
+        scope: SCOPES,
+        callback: '',
+      });
+    });
+  }
+
+  // Renderizza lista
+  function renderList() {
+    couponList.innerHTML = '';
+    if (coupons.length === 0) {
+      couponList.innerHTML = '<li class="empty">Nessun coupon scansionato</li>';
+      return;
+    }
+    coupons.forEach((c, i) => {
+      const li = document.createElement('li');
+      li.innerHTML = `
+        <span>${c}</span>
+        <button class="remove-btn" onclick="remove(${i})"><i class="fas fa-times"></i></button>
+      `;
+      couponList.appendChild(li);
+    });
+  }
+
+  // Salva locale
+  function save() {
+    localStorage.setItem('coupons', JSON.stringify(coupons));
+    renderList();
+  }
+
+  // Rimuovi
+  window.remove = function(index) {
+    coupons.splice(index, 1);
+    save();
+  };
+
+  // Aggiungi manuale (no duplicati)
+  addBtn.onclick = () => {
+    const val = manualInput.value.trim();
+    if (/^\d{6}$/.test(val)) {
+      if (coupons.includes(val)) {
+        alert('Questo coupon è Già nella lista!');
+        return;
+      }
+      coupons.push(val);
+      manualInput.value = '';
+      save();
+    } else {
+      alert('Inserisci esattamente 6 cifre!');
+    }
+  };
+
+  // Invia WhatsApp
+  sendBtn.onclick = () => {
+    if (coupons.length === 0) {
+      alert('Aggiungi almeno un coupon!');
+      return;
+    }
+    const text = "Lista Coupon:\n" + coupons.map((c, i) => `${i+1}. ${c}`).join('\n');
+    const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank');
+  };
+
+  // Pulisci
+  clearBtn.onclick = () => {
+    if (confirm('Cancellare tutta la lista?')) {
+      coupons = [];
+      save();
+    }
+  };
+
+  // BACKUP SU DRIVE
+  backupBtn.onclick = async () => {
+    if (!gapiLoaded) {
+      alert('Google API non caricata. Ricarica la pagina.');
+      return;
+    }
+    if (coupons.length === 0) {
+      alert('Nessun coupon da backuppare!');
+      return;
+    }
+
+    try {
+      const tokenResponse = await new Promise((resolve, reject) => {
+        tokenClient.callback = (resp) => {
+          if (resp.error !== undefined) reject(resp);
+          else resolve(resp);
+        };
+        tokenClient.requestAccessToken({prompt: 'consent'});
+      });
+
+      const response = await gapi.client.drive.files.create({
+        resource: {
+          parents: ['root'],
+          name: `coupon-backup-${new Date().toISOString().split('T')[0]}.json`,
+          mimeType: 'application/json',
+        },
+        media: {
+          mimeType: 'application/json',
+          body: JSON.stringify({ coupons, date: new Date().toISOString() }),
+        },
+      });
+
+      alert(`Backup fatto! File ID: ${response.result.id} (su Google Drive)`);
+    } catch (error) {
+      console.error('Errore backup:', error);
+      alert('Errore: ' + (error.details || error.message));
+    }
+  };
+
+  // SCANNER CON HTML5-QRCODE
+  scanBtn.onclick = async () => {
+    if (scanner) {
+      scanner.clear();
+      scanner = null;
+      scanBtn.innerHTML = '<i class="fas fa-qrcode"></i> Scansiona QR';
+      qrReader.style.display = 'none';
+      debug.style.display = 'none';
+      return;
+    }
+
+    debug.style.display = 'block';
+    debug.innerHTML = 'Avvio scanner...';
+    qrReader.style.display = 'block';
+
+    scanner = new Html5Qrcode("qr-reader");
+    const config = { fps: 10, qrbox: { width: 250, height: 250 } };
+    try {
+      const cameras = await scanner.getCameras();
+      if (cameras.length === 0) {
+        debug.innerHTML = 'Nessuna camera trovata.';
+        return;
+      }
+      // Usa camera posteriore
+      const backCamera = cameras.find(cam => cam.facingMode === "environment") || cameras[0];
+      await scanner.start(backCamera.id, config, (decodedText, decodedResult) => {
+        console.log('QR rilevato:', decodedText);
+        const match = decodedText.match(/\d{6}/);
+        const numero = match ? match[0] : decodedText.slice(-6);
+        if (/^\d{6}$/.test(numero)) {
+          if (coupons.includes(numero)) {
+            alert(`Coupon ${numero} già scansionato!`);
+          } else {
+            coupons.push(numero);
+            save();
+            alert(`Scansionato: ${numero}`);
+          }
+        } else {
+          alert('QR trovato ma non 6 cifre valide: ' + numero);
+        }
+        scanner.clear();
+        scanner = null;
+        scanBtn.innerHTML = '<i class="fas fa-qrcode"></i> Scansiona QR';
+        qrReader.style.display = 'none';
+        debug.style.display = 'none';
+      }, (error) => {
+        // Errore scan, continua
+        console.warn('Scan error:', error);
+      }).catch((err) => {
+        debug.innerHTML = 'Errore avvio: ' + err;
+      });
+
+      scanBtn.innerHTML = '<i class="fas fa-stop"></i> Ferma Scanner';
+    } catch (err) {
+      debug.innerHTML = 'Errore: ' + err;
+    }
+  };
+
+  // Inizializza
+  renderList();
+</script>
+
+</body>
+</html>
